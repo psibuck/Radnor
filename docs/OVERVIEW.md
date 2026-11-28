@@ -161,9 +161,9 @@ firebase/                        ── standalone, broken
 
 ## Verified bugs worth knowing about
 
-1. **Real data folder path is missing a slash.** `src/database/settings.py` has `DATA_FOLDER = ".../Radnor/App"` with no trailing `/`, so the club is loaded from `.../AppRadnor`, which doesn't exist. Outside debug mode, the app silently loads an empty club. Your real data in `Documents/Radnor/App/Radnor/` is untouched.
+1. **(Fixed)** **Real data folder path is missing a slash.** `src/database/settings.py` has `DATA_FOLDER = ".../Radnor/App"` with no trailing `/`, so the club is loaded from `.../AppRadnor`, which doesn't exist. Outside debug mode, the app silently loads an empty club. Your real data in `Documents/Radnor/App/Radnor/` is untouched.
 2. **Debug mode reads the real club list** (`load_all_clubs` ignores debug) but **saves to `data/local/`**.
-3. **Empty training sessions can be saved** (`attendees == 0` should be `len(attendees) == 0`).
+3. **(Fixed)** **Empty training sessions can be saved** (`attendees == 0` should be `len(attendees) == 0`).
 4. **Editing a match report crashes** the wizard.
 5. **`TrainingReport.get_date()` logic is inverted.** It returns "No date set" when a date *is* set. The Training tab shows this.
 6. **Training charges code** charges everyone and is discarded (dead code).

@@ -150,7 +150,7 @@ class AddTrainingReportWizard(WizardBase):
     def generate_report(self):
         new_report = TrainingReport()
         new_report.attendees = self.selected_players
-        if new_report.attendees == 0:
+        if len(new_report.attendees) == 0:
             return False, "No trainees added to training report"
 
         new_report.date = self.training_date.get_date()
