@@ -16,6 +16,11 @@ WINDOW_HEIGHT = 600
 WINDOW_WIDTH = 800
 WINDOW_MARGIN = 10
 
+# Resolved from this file rather than the current folder, so the app starts
+# wherever it's launched from.
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOGO_PATH = os.path.join(PROJECT_ROOT, "data", "graphics", "radnor_logo.png")
+
 
 class ClubControls(Enum):
     CLUB_CONTROLS = 0
@@ -53,7 +58,7 @@ class PageManager:
         self.root.protocol("WM_DELETE_WINDOW", self.close_requested)
         self.root.geometry(str(WINDOW_WIDTH) + "x" + str(WINDOW_HEIGHT))
 
-        ico = Image.open(os.getcwd() + "/data/graphics/radnor_logo.png")
+        ico = Image.open(LOGO_PATH)
         photo = ImageTk.PhotoImage(ico)
         self.root.wm_iconphoto(False, photo)
 
