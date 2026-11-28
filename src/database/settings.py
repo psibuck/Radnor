@@ -1,1 +1,1 @@
-DATA_FOLDER = "C:/Users/psibu/Documents/Radnor/App"
+DATA_FOLDER = "C:/Users/psibu/Documents/Radnor/App/"
