@@ -55,9 +55,13 @@ class Application:
         self.add_club(new_club_data)
 
     def clear_local_data(self):
-        """Deletes all local data"""
-        if os.path.exists(DATA_FOLDER):
-            shutil.rmtree(DATA_FOLDER)
+        """Deletes the debug data folder. Refuses outside debug mode so it can
+        never touch the real club data."""
+        if not self.is_debug:
+            raise RuntimeError("clear_local_data only runs in debug mode")
+        folder = self._get_data_folder()
+        if os.path.exists(folder):
+            shutil.rmtree(folder)
 
         self.club.clear_club_data()
 
