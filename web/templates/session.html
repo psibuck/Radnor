@@ -4,11 +4,14 @@
 {% if saved %}<p class="note ok">Saved.</p>{% endif %}
 <h1>{{ s.date | uk_date }} · {{ s.type }}</h1>
 
-{% if s.sheet_synced_at %}
+{% if s.deleted_at %}
+<p class="note warn">This session was deleted{% if s.in_sheet %} and removed from the sheet{% endif %}.
+  The record is kept here in case it's needed.</p>
+{% elif s.in_sheet %}
 <p class="note ok">✓ In the sheet</p>
 {% else %}
 <form method="post" action="/sync" class="note warn">
-  Saved here but not yet in the sheet. It'll retry automatically.
+  The sheet isn't up to date with this session yet. It'll retry automatically.
   <button class="btn secondary" style="margin-top:8px">Try now</button>
 </form>
 {% endif %}
@@ -26,6 +29,16 @@
   <p id="line" style="margin:0 0 10px;word-break:break-word">{{ names | join(", ") }}</p>
   <button class="btn secondary" type="button"
     onclick="navigator.clipboard.writeText(document.getElementById('line').textContent).then(()=>this.textContent='Copied')">Copy</button>
+</div>
+{% endif %}
+
+{% if not s.deleted_at %}
+<div style="display:flex;gap:10px;margin-top:20px">
+  <a class="btn secondary" style="flex:1" href="/sessions/{{ s.id }}/edit">Edit</a>
+  <form method="post" action="/sessions/{{ s.id }}/delete" style="flex:1"
+        onsubmit="return confirm('Delete this session? It will be removed from the sheet too.')">
+    <button class="btn secondary block" style="color:var(--bad-ink)">Delete</button>
+  </form>
 </div>
 {% endif %}
 

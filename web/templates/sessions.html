@@ -18,7 +18,7 @@
     <span>
       {% if s.cancelled %}<span class="muted">No training</span>
       {% else %}{{ s.count }}{% endif %}
-      {% if not s.sheet_synced_at %} <span title="Not yet in the sheet">⏳</span>{% endif %}
+      {% if not s.in_sheet %} <span title="Not yet in the sheet">⏳</span>{% endif %}
     </span>
   </a>
   {% else %}

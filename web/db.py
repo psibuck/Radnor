@@ -21,9 +21,18 @@ CREATE TABLE IF NOT EXISTS sessions (
     cancelled       INTEGER NOT NULL DEFAULT 0,
     source          TEXT NOT NULL,          -- 'sheet-import' or 'app'
     created_at      TEXT NOT NULL,
-    sheet_synced_at TEXT,
-    UNIQUE (date, type)
+    updated_at      TEXT,
+    deleted_at      TEXT,                   -- soft delete: never lose a record
+    version         INTEGER NOT NULL DEFAULT 1,  -- bumped on every change
+    -- What the sheet holds for this session. The sheet is behind whenever
+    -- synced_version < version. sheet_date/type locate its Training row.
+    synced_version  INTEGER,
+    sheet_date      TEXT,
+    sheet_type      TEXT,
+    sheet_synced_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_session_per_day
+    ON sessions (date, type) WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS session_attendees (
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     player_id  INTEGER NOT NULL REFERENCES players(id),
@@ -37,13 +46,24 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+SCHEMA_VERSION = 2
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")  # safer against power cuts on the Pi
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    has_tables = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'sessions'").fetchone()
+    if has_tables and version < SCHEMA_VERSION:
+        # Pre-launch: no migrations yet, the database is rebuilt from the sheet.
+        conn.close()
+        raise RuntimeError(f"{path} uses an old layout. Delete it and run: python -m web.importer")
     conn.executescript(SCHEMA)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return conn
 
 
@@ -73,13 +93,17 @@ def add_new_player(conn, name: str, join_date: str) -> int:
 
 
 def get_session(conn, session_id: int):
-    return conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    return conn.execute(
+        "SELECT *, (synced_version IS version) AS in_sheet FROM sessions WHERE id = ?",
+        (session_id,)).fetchone()
 
 
 def list_sessions(conn):
     return conn.execute(
-        "SELECT s.*, COUNT(a.player_id) AS count FROM sessions s"
+        "SELECT s.*, (s.synced_version IS s.version) AS in_sheet,"
+        " COUNT(a.player_id) AS count FROM sessions s"
         " LEFT JOIN session_attendees a ON a.session_id = s.id"
+        " WHERE s.deleted_at IS NULL"
         " GROUP BY s.id ORDER BY s.date DESC, s.id DESC").fetchall()
 
 
@@ -91,39 +115,75 @@ def unsynced_players(conn):
 
 def unsynced_sessions(conn):
     return conn.execute(
-        "SELECT * FROM sessions WHERE sheet_synced_at IS NULL ORDER BY date, id").fetchall()
+        "SELECT * FROM sessions WHERE synced_version IS NULL OR synced_version < version"
+        " ORDER BY date, id").fetchall()
 
 
-def mark_synced(conn, table: str, row_id: int):
-    assert table in ("players", "sessions")
-    conn.execute(f"UPDATE {table} SET sheet_synced_at = ? WHERE id = ?", (now(), row_id))
+def mark_player_synced(conn, player_id: int):
+    conn.execute("UPDATE players SET sheet_synced_at = ? WHERE id = ?", (now(), player_id))
+
+
+def mark_session_synced(conn, session_id: int, version: int, sheet_date, sheet_type):
+    """Record what the sheet now holds. `version` is the one that was pushed:
+    if the session was edited meanwhile it stays behind and is pushed again."""
+    conn.execute(
+        "UPDATE sessions SET synced_version = ?, sheet_date = ?, sheet_type = ?,"
+        " sheet_synced_at = ? WHERE id = ?",
+        (version, sheet_date, sheet_type, now(), session_id))
 
 
 def last_session_type(conn, default="Winter") -> str:
-    row = conn.execute("SELECT type FROM sessions ORDER BY date DESC LIMIT 1").fetchone()
+    row = conn.execute("SELECT type FROM sessions WHERE deleted_at IS NULL"
+                       " ORDER BY date DESC LIMIT 1").fetchone()
     return row["type"] if row else default
 
 
-def add_session(conn, date: str, type_: str, names: list[str], source: str,
-                cancelled=False, synced=False) -> int:
-    cur = conn.execute(
-        "INSERT INTO sessions (date, type, cancelled, source, created_at, sheet_synced_at)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (date, type_, int(cancelled), source, now(), now() if synced else None))
-    session_id = cur.lastrowid
+def _set_attendees(conn, session_id: int, names: list[str], source: str):
+    conn.execute("DELETE FROM session_attendees WHERE session_id = ?", (session_id,))
     for pos, name in enumerate(names):
         existing = find_player(conn, name) if source == "app" else None
         pid = existing["id"] if existing else get_or_create_player(conn, name, is_guest=True)
         conn.execute(
             "INSERT INTO session_attendees (session_id, player_id, position) VALUES (?, ?, ?)",
             (session_id, pid, pos))
-    return session_id
+
+
+def add_session(conn, date: str, type_: str, names: list[str], source: str,
+                cancelled=False, synced=False) -> int:
+    cur = conn.execute(
+        "INSERT INTO sessions (date, type, cancelled, source, created_at,"
+        " synced_version, sheet_date, sheet_type, sheet_synced_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (date, type_, int(cancelled), source, now(),
+         *((1, date, type_, now()) if synced else (None, None, None, None))))
+    _set_attendees(conn, cur.lastrowid, names, source)
+    return cur.lastrowid
+
+
+def update_session(conn, session_id: int, date: str, type_: str, names: list[str]):
+    conn.execute(
+        "UPDATE sessions SET date = ?, type = ?, cancelled = 0, version = version + 1,"
+        " updated_at = ?"
+        " WHERE id = ? AND deleted_at IS NULL", (date, type_, now(), session_id))
+    _set_attendees(conn, session_id, names, "app")
+
+
+def delete_session(conn, session_id: int):
+    """Soft delete: the record and its attendees are kept; the sheet row goes on sync."""
+    conn.execute(
+        "UPDATE sessions SET deleted_at = ?, version = version + 1 WHERE id = ?"
+        " AND deleted_at IS NULL", (now(), session_id))
 
 
 def session_names(conn, session_id: int) -> list[str]:
     return [r["name"] for r in conn.execute(
         "SELECT p.name FROM session_attendees a JOIN players p ON p.id = a.player_id"
         " WHERE a.session_id = ? ORDER BY a.position", (session_id,))]
+
+
+def session_player_ids(conn, session_id: int) -> set[int]:
+    return {r[0] for r in conn.execute(
+        "SELECT player_id FROM session_attendees WHERE session_id = ?", (session_id,))}
 
 
 def training_players(conn):

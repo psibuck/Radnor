@@ -1,20 +1,30 @@
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from web import db
 from web.app import create_app
+from web.sheet import TrainingRow
 
 
 class FakeSheet:
-    """Stands in for the Google Sheet. Set `fail = True` to simulate an outage."""
+    """Stands in for the Google Sheet, with real row numbers so updates and
+    deletes behave like the Training tab. Set `fail = True` for an outage."""
 
     def __init__(self):
-        self.training = {}      # (date, type) -> names
+        self.rows = []          # [date, type, names]; sheet row = index + 2
         self.players = {"Archie Buck", "Reece Smith"}
         self.fail = False
         self.writes = 0
+
+    @property
+    def training(self):
+        return {(r[0], r[1]): r[2] for r in self.rows}
+
+    def put(self, iso_date, type_, names):
+        self.rows.append([iso_date, type_, list(names)])
 
     def _check(self):
         if self.fail:
@@ -30,12 +40,25 @@ class FakeSheet:
 
     def find_training(self, iso_date, type_):
         self._check()
-        return self.training.get((iso_date, type_))
+        for i, r in enumerate(self.rows):
+            if (r[0], r[1]) == (iso_date, type_):
+                return TrainingRow(r[0], r[1], list(r[2]), False, i + 2)
+        return None
 
     def append_training(self, iso_date, type_, names):
         self._check()
         self.writes += 1
-        self.training[(iso_date, type_)] = list(names)
+        self.put(iso_date, type_, names)
+
+    def update_training(self, row, iso_date, type_, names):
+        self._check()
+        self.writes += 1
+        self.rows[row - 2] = [iso_date, type_, list(names)]
+
+    def delete_training(self, row):
+        self._check()
+        self.writes += 1
+        del self.rows[row - 2]
 
 
 TODAY = date.today().isoformat()
@@ -138,7 +161,7 @@ def test_outage_keeps_session_and_retries(setup, sheet):
     r = save(client, player=ids(conn, "Archie Buck"), new_player=["Joe Bloggs"])
     assert r.status_code == 303
     page = client.get(r.headers["location"]).text
-    assert "not yet in the sheet" in page and "Couldn&#39;t reach the sheet" in page
+    assert "isn't up to date" in page and "Couldn&#39;t reach the sheet" in page
     assert "2 items saved here" in client.get("/").text
     sheet.fail = False
     client.post("/sync")
@@ -153,7 +176,7 @@ def test_retry_after_lost_reply_does_not_duplicate(setup, sheet):
     client, conn = setup
     with conn:
         db.add_session(conn, TODAY, "Winter", ["Archie Buck"], "app")
-    sheet.training[(TODAY, "Winter")] = ["Archie Buck"]
+    sheet.put(TODAY, "Winter", ["Archie Buck"])
     client.post("/sync")
     assert sheet.writes == 0
     assert db.unsynced_sessions(conn) == []
@@ -161,7 +184,7 @@ def test_retry_after_lost_reply_does_not_duplicate(setup, sheet):
 
 def test_sheet_conflict_is_reported_not_overwritten(setup, sheet):
     client, conn = setup
-    sheet.training[(TODAY, "Winter")] = ["Someone Else"]
+    sheet.put(TODAY, "Winter", ["Someone Else"])
     with conn:
         db.add_session(conn, TODAY, "Winter", ["Archie Buck"], "app")
     client.post("/sync")
@@ -178,3 +201,110 @@ def test_passcode_required(tmp_path, sheet):
     assert client.post("/sessions", data={}, follow_redirects=False).status_code == 303
     client.post("/login", data={"code": "secret"})
     assert "Record training" in client.get("/").text
+
+
+YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
+
+
+def session_id(conn):
+    return conn.execute("SELECT max(id) FROM sessions").fetchone()[0]
+
+
+def test_edit_updates_same_row_and_keeps_order(setup, sheet):
+    client, conn = setup
+    sheet.put("2026-01-01", "Winter", ["Other Row"])
+    save(client, player=ids(conn, "Reece Smith"), new_player=["Joe Bloggs"])
+    sid = session_id(conn)
+    assert sheet.training[(TODAY, "Winter")] == ["Reece Smith", "Joe Bloggs"]
+    page = client.get(f"/sessions/{sid}/edit").text
+    assert "Edit training" in page and "Joe Bloggs" in page
+    r = client.post(f"/sessions/{sid}/edit", follow_redirects=False, data={
+        "session_date": TODAY, "session_type": "Winter",
+        "player": ids(conn, "Joe Bloggs", "Archie Buck")})
+    assert r.status_code == 303
+    assert sheet.training[(TODAY, "Winter")] == ["Joe Bloggs", "Archie Buck"]
+    assert len(sheet.rows) == 2 and sheet.rows[0][2] == ["Other Row"]
+
+
+def test_edit_date_moves_row(setup, sheet):
+    client, conn = setup
+    save(client, player=ids(conn, "Archie Buck"))
+    sid = session_id(conn)
+    client.post(f"/sessions/{sid}/edit", data={
+        "session_date": YESTERDAY, "session_type": "Winter", "player": ids(conn, "Archie Buck")})
+    assert sheet.training == {(YESTERDAY, "Winter"): ["Archie Buck"]}
+
+
+def test_edit_cannot_collide_with_another_session(setup, sheet):
+    client, conn = setup
+    save(client, player=ids(conn, "Archie Buck"), session_date=YESTERDAY)
+    save(client, player=ids(conn, "Reece Smith"))
+    r = client.post(f"/sessions/{session_id(conn)}/edit", data={
+        "session_date": YESTERDAY, "session_type": "Winter", "player": ids(conn, "Reece Smith")})
+    assert r.status_code == 400 and "already a Winter session" in r.text
+
+
+def test_delete_removes_sheet_row_but_keeps_record(setup, sheet):
+    client, conn = setup
+    sheet.put("2026-01-01", "Winter", ["Other Row"])
+    save(client, player=ids(conn, "Archie Buck"))
+    sid = session_id(conn)
+    client.post(f"/sessions/{sid}/delete")
+    assert sheet.training == {("2026-01-01", "Winter"): ["Other Row"]}
+    assert db.session_names(conn, sid) == ["Archie Buck"]       # nothing lost
+    assert f"/sessions/{sid}" not in client.get("/").text
+    assert "was deleted" in client.get(f"/sessions/{sid}").text
+    # the date is free again
+    assert save(client, player=ids(conn, "Reece Smith")).status_code == 303
+    assert sheet.training[(TODAY, "Winter")] == ["Reece Smith"]
+
+
+def test_edits_during_outage_are_pushed_once_back(setup, sheet):
+    client, conn = setup
+    save(client, player=ids(conn, "Archie Buck"))
+    sid = session_id(conn)
+    sheet.fail = True
+    client.post(f"/sessions/{sid}/edit", data={
+        "session_date": TODAY, "session_type": "Winter",
+        "player": ids(conn, "Archie Buck", "Reece Smith")})
+    assert "isn't up to date" in client.get(f"/sessions/{sid}").text
+    sheet.fail = False
+    client.post("/sync")
+    assert sheet.training == {(TODAY, "Winter"): ["Archie Buck", "Reece Smith"]}
+    assert "In the sheet" in client.get(f"/sessions/{sid}").text
+
+
+def test_edit_made_while_syncing_is_not_lost(setup, sheet):
+    """An edit lands between reading the session and marking it synced."""
+    client, conn = setup
+    save(client, player=ids(conn, "Archie Buck"))
+    sid = session_id(conn)
+    original = sheet.update_training
+
+    path = Path(conn.execute("PRAGMA database_list").fetchone()[2])
+
+    def update_then_edit(*args):   # runs in the server's thread: own connection
+        original(*args)
+        other = db.connect(path)
+        with other:
+            db.update_session(other, sid, TODAY, "Winter", ["Reece Smith"])
+        other.close()
+    sheet.update_training = update_then_edit
+    with conn:
+        db.update_session(conn, sid, TODAY, "Winter", ["Archie Buck", "Reece Smith"])
+    client.post("/sync")
+    assert db.unsynced_sessions(conn)            # still behind: second edit pending
+    sheet.update_training = original
+    client.post("/sync")
+    assert sheet.training == {(TODAY, "Winter"): ["Reece Smith"]}
+    assert not db.unsynced_sessions(conn)
+
+
+def test_one_bad_session_does_not_block_others(setup, sheet):
+    client, conn = setup
+    sheet.put(YESTERDAY, "Winter", ["Someone Else"])
+    with conn:
+        db.add_session(conn, YESTERDAY, "Winter", ["Archie Buck"], "app")
+    save(client, player=ids(conn, "Reece Smith"))
+    assert sheet.training[(TODAY, "Winter")] == ["Reece Smith"]
+    assert "different Winter session" in client.get("/").text

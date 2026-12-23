@@ -33,6 +33,7 @@ class TrainingRow:
     type: str
     names: list[str]
     cancelled: bool
+    row: int = 0       # sheet row number (1 = header)
 
 
 @dataclass
@@ -45,13 +46,13 @@ class PlayerRow:
 def parse_training(values: list[list[str]]) -> list[TrainingRow]:
     """Parse Training tab values (header row included)."""
     rows = []
-    for r in values[1:]:
+    for number, r in enumerate(values[1:], start=2):
         r = (r + ["", "", "", ""])[:4]
         if not r[0].strip():
             continue
         cancelled = r[2].strip().upper() == NO_TRAINING
         rows.append(TrainingRow(parse_uk_date(r[0]), r[1].strip(),
-                                [] if cancelled else split_names(r[3]), cancelled))
+                                [] if cancelled else split_names(r[3]), cancelled, number))
     return rows
 
 
@@ -78,16 +79,25 @@ class Sheet:
     def players(self) -> list[PlayerRow]:
         return parse_players(self._book.worksheet(config.PLAYERS_TAB).get_values("A1:C"))
 
-    def find_training(self, iso_date: str, type_: str) -> list[str] | None:
-        """Attendees of an existing row for this date and type, or None.
+    def find_training(self, iso_date: str, type_: str) -> TrainingRow | None:
+        """The Training row for this date and type, or None.
 
-        Checked before every write, so a retry after a write that actually
-        succeeded (e.g. the connection dropped before we heard back) can't
-        create a duplicate row."""
+        Looked up fresh before every write: rows move when others are deleted,
+        and a retry after a write that actually succeeded (the reply was lost)
+        must find that row rather than add a second one."""
         for row in self.training():
             if row.date == iso_date and row.type == type_:
-                return row.names
+                return row
         return None
+
+    def update_training(self, row: int, iso_date: str, type_: str, names: list[str]):
+        self._book.worksheet(config.TRAINING_TAB).update(
+            range_name=f"A{row}:D{row}",
+            values=[[to_uk_date(iso_date), type_, count_formula(row), ", ".join(names)]],
+            value_input_option="USER_ENTERED")
+
+    def delete_training(self, row: int):
+        self._book.worksheet(config.TRAINING_TAB).delete_rows(row)
 
     def add_player(self, name: str, team: str, iso_join_date: str) -> int:
         """Add a Player Tracking row: copy the last row (formulas, checkboxes,

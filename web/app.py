@@ -114,19 +114,50 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
         sync()
         return RedirectResponse("/", status_code=303)
 
-    def new_form(request, conn, status=200, **ctx):
+    def session_form(request, conn, status=200, editing=None, **ctx):
+        """The tick-names form, for a new session or for editing one."""
         ctx.setdefault("date", date.today().isoformat())
         ctx.setdefault("type", db.last_session_type(conn))
         ctx.setdefault("selected", set())
         ctx.setdefault("new_players", [])
-        return render(request, "new_session.html", status, players=db.training_players(conn),
+        players = list(db.training_players(conn))
+        if editing:  # keep anyone already in the session listed, whoever they are
+            shown = {p["id"] for p in players}
+            players += [p for p in conn.execute(
+                "SELECT p.* FROM players p JOIN session_attendees a ON a.player_id = p.id"
+                " WHERE a.session_id = ?", (editing["id"],)) if p["id"] not in shown]
+        return render(request, "session_form.html", status, players=players, editing=editing,
                       types=SESSION_TYPES, today=date.today().isoformat(), **ctx)
+
+    def resolve_names(conn, player_ids, new_names, join_date, keep_order=()):
+        """Names for the sheet line. Names already in the session keep their
+        place (so an edit changes the sheet as little as possible); ticked
+        players follow alphabetically, then new players as typed."""
+        ticked = {r["name"] for r in conn.execute(
+            f"SELECT name FROM players WHERE id IN ({','.join('?' * len(player_ids))})",
+            player_ids)} if player_ids else set()
+        names = [n for n in keep_order if n in ticked]
+        names += sorted(ticked - set(names))
+        for n in new_names:
+            existing = db.find_player(conn, n)
+            if existing:
+                name = existing["name"]
+            else:
+                db.add_new_player(conn, n, join_date)
+                name = n
+            if name not in names:
+                names.append(name)
+        return names
+
+    def form_values(session_date, session_type, player, new_player):
+        return dict(date=session_date, type=session_type, selected=set(player),
+                    new_players=[" ".join(n.split()) for n in new_player if n.strip()])
 
     @app.get("/sessions/new", response_class=HTMLResponse)
     def new_session(request: Request):
         conn = connect()
         try:
-            return new_form(request, conn)
+            return session_form(request, conn)
         finally:
             conn.close()
 
@@ -134,26 +165,14 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
     def create_session(request: Request,
                        session_date: str = Form(""), session_type: str = Form(""),
                        player: list[int] = Form([]), new_player: list[str] = Form([])):
-        new_names = [" ".join(n.split()) for n in new_player if n.strip()]
+        values = form_values(session_date, session_type, player, new_player)
         conn = connect()
         try:
-            errors = validate(conn, session_date, session_type, player, new_names)
+            errors = validate(conn, session_date, session_type, player, values["new_players"])
             if errors:
-                return new_form(request, conn, 400, errors=errors, date=session_date,
-                                type=session_type, selected=set(player), new_players=new_names)
+                return session_form(request, conn, 400, errors=errors, **values)
             with conn:  # one transaction: all of it is saved, or none of it
-                names = [r["name"] for r in conn.execute(
-                    f"SELECT name FROM players WHERE id IN ({','.join('?' * len(player))})"
-                    " ORDER BY name", player)] if player else []
-                for n in new_names:
-                    existing = db.find_player(conn, n)
-                    if existing:
-                        name = existing["name"]
-                    else:
-                        db.add_new_player(conn, n, session_date)
-                        name = n
-                    if name not in names:
-                        names.append(name)
+                names = resolve_names(conn, player, values["new_players"], session_date)
                 session_id = db.add_session(conn, session_date, session_type, names, "app")
         finally:
             conn.close()
@@ -172,10 +191,61 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
         finally:
             conn.close()
 
+    def live_session(conn, session_id):
+        s = db.get_session(conn, session_id)
+        return s if s and not s["deleted_at"] else None
+
+    @app.get("/sessions/{session_id}/edit", response_class=HTMLResponse)
+    def edit_session(request: Request, session_id: int):
+        conn = connect()
+        try:
+            s = live_session(conn, session_id)
+            if not s:
+                return render(request, "not_found.html", 404)
+            return session_form(request, conn, editing=s, date=s["date"], type=s["type"],
+                                selected=db.session_player_ids(conn, session_id))
+        finally:
+            conn.close()
+
+    @app.post("/sessions/{session_id}/edit")
+    def save_edit(request: Request, session_id: int,
+                  session_date: str = Form(""), session_type: str = Form(""),
+                  player: list[int] = Form([]), new_player: list[str] = Form([])):
+        values = form_values(session_date, session_type, player, new_player)
+        conn = connect()
+        try:
+            s = live_session(conn, session_id)
+            if not s:
+                return render(request, "not_found.html", 404)
+            errors = validate(conn, session_date, session_type, player, values["new_players"],
+                              ignore_session=session_id)
+            if errors:
+                return session_form(request, conn, 400, editing=s, errors=errors, **values)
+            with conn:
+                names = resolve_names(conn, player, values["new_players"], session_date,
+                                      keep_order=db.session_names(conn, session_id))
+                db.update_session(conn, session_id, session_date, session_type, names)
+        finally:
+            conn.close()
+        sync()
+        return RedirectResponse(f"/sessions/{session_id}?saved=1", status_code=303)
+
+    @app.post("/sessions/{session_id}/delete")
+    def remove_session(session_id: int):
+        conn = connect()
+        try:
+            with conn:
+                db.delete_session(conn, session_id)
+        finally:
+            conn.close()
+        sync()
+        return RedirectResponse("/", status_code=303)
+
     return app
 
 
-def validate(conn, session_date, session_type, player_ids, new_names) -> list[str]:
+def validate(conn, session_date, session_type, player_ids, new_names,
+             ignore_session=None) -> list[str]:
     errors = []
     try:
         d = date.fromisoformat(session_date)
@@ -200,8 +270,8 @@ def validate(conn, session_date, session_type, player_ids, new_names) -> list[st
         if found != len(set(player_ids)):
             errors.append("Some players weren't recognised. Reload the page and try again.")
     if d and session_type in SESSION_TYPES and conn.execute(
-            "SELECT 1 FROM sessions WHERE date = ? AND type = ?",
-            (d.isoformat(), session_type)).fetchone():
+            "SELECT 1 FROM sessions WHERE date = ? AND type = ? AND deleted_at IS NULL"
+            " AND id IS NOT ?", (d.isoformat(), session_type, ignore_session)).fetchone():
         errors.append(f"There's already a {session_type} session on {d:%d/%m/%Y}.")
     return errors
 

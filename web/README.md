@@ -10,6 +10,11 @@ Player Tracking row, with formulas copied from the row above.
 - **The sheet is never behind.** A session is saved locally first, then written
   to the sheet straight away. If that write fails (no signal, Google down) it's
   marked ⏳ and retried every 5 minutes, or by tapping "Send to sheet now".
+- **Edits and deletes follow the same rule.** An edit rewrites the session's own
+  Training row; a delete removes the row but only *marks* the session deleted in
+  the database, so nothing is lost. Each change bumps a version number, and the
+  sheet counts as up to date only when it holds the latest version, so an edit
+  made mid-sync is never mistaken for synced.
 - **No duplicate rows.** Before writing, the app checks whether the sheet
   already has that date and type. A retry after a lost reply is a no-op. A
   *different* session already in the sheet is reported, never overwritten.
@@ -39,4 +44,4 @@ python -m pytest web/tests
 
 ## Not done yet
 
-Editing or deleting a session, nightly sheet/database check, backups, Pi deployment.
+Restoring a deleted session from the page, nightly sheet/database check, backups, Pi deployment.
