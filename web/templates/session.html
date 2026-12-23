@@ -3,9 +3,9 @@
 {% block content %}
 {% if not s.deleted_at %}
 <nav class="pager">
-  {% if older %}<a href="/sessions/{{ older }}" id="older">‹ Older</a>{% else %}<span></span>{% endif %}
+  {% if older %}<a href="/sessions/{{ older }}" id="older">‹ Previous</a>{% else %}<span></span>{% endif %}
   <a href="/" class="muted">All sessions</a>
-  {% if newer %}<a href="/sessions/{{ newer }}" id="newer">Newer ›</a>{% else %}<span></span>{% endif %}
+  {% if newer %}<a href="/sessions/{{ newer }}" id="newer">Next ›</a>{% else %}<span></span>{% endif %}
 </nav>
 {% endif %}
 
@@ -61,7 +61,7 @@
   .pager a.muted { font-weight:400; color:var(--muted); }
 </style>
 <script>
-  // Swipe left for newer, right for older (like turning pages).
+  // Swipe left for next, right for previous (like turning pages).
   let x0 = null, y0 = null;
   document.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; },
                             {passive: true});
