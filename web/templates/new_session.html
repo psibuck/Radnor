@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Record training{% endblock %}
+{% block content %}
+{% macro tick(p) -%}
+<label class="tick" data-name="{{ p.name | lower }}">
+  <input type="checkbox" name="player" value="{{ p.id }}" {% if p.id in selected %}checked{% endif %}>
+  <span>{{ p.name }}</span>
+</label>
+{%- endmacro %}
+<h1>Record training</h1>
+{% if errors %}<div class="note bad">{% for e in errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
+
+<form method="post" action="/sessions" id="f">
+  <div class="card" style="display:flex;gap:10px">
+    <label class="field" style="flex:1.4;margin:0"><span>Date</span>
+      <input type="date" name="session_date" value="{{ date }}" max="{{ today }}" required></label>
+    <label class="field" style="flex:1;margin:0"><span>Type</span>
+      <select name="session_type">{% for t in types %}
+        <option {% if t == type %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+  </div>
+
+  <div style="position:sticky;top:0;background:var(--bg);padding:12px 0 8px;z-index:1">
+    <input type="search" id="q" placeholder="Search names…" autocomplete="off">
+  </div>
+
+  {% set squad = players | rejectattr("is_guest") | list %}
+  {% set guests = players | selectattr("is_guest") | list %}
+  <div class="grid" id="squad">
+    {% for p in squad %}{{ tick(p) }}{% endfor %}
+  </div>
+
+  {% if guests %}
+  <details style="margin-top:14px" {% if guests | selectattr("id", "in", selected) | list %}open{% endif %}>
+    <summary class="muted" style="padding:8px 0">Trialists &amp; guests ({{ guests | length }})</summary>
+    <div class="grid">{% for p in guests %}{{ tick(p) }}{% endfor %}</div>
+  </details>
+  {% endif %}
+
+  <h2>New player?</h2>
+  <div id="new">
+    {% for n in new_players %}
+    <input type="text" name="new_player" value="{{ n }}" placeholder="First and last name" style="margin-bottom:8px">
+    {% endfor %}
+    <input type="text" name="new_player" placeholder="First and last name" style="margin-bottom:8px"
+           autocapitalize="words" autocomplete="off">
+  </div>
+  <button type="button" class="btn secondary" id="more">+ Another new player</button>
+  <p class="muted" style="font-size:.85rem">New players are added to Player Tracking as PAYG with sign-on
+    unticked. Archie sorts out the details.</p>
+
+  <div style="position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px">
+    <div style="max-width:528px;margin:0 auto">
+      <button class="btn block" id="save">Save · <span id="count">0</span> players</button>
+    </div>
+  </div>
+</form>
+
+
+
+<style>
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .tick { display:block; position:relative; }
+  .tick input { position:absolute; opacity:0; }
+  .tick span { display:block; padding:12px 10px; border:1px solid var(--line); border-radius:10px;
+               background:var(--card); min-height:48px; user-select:none; }
+  .tick input:checked + span { background:var(--on); border-color:var(--brand); font-weight:600; }
+  .tick input:checked + span::before { content:"✓ "; color:var(--brand); }
+  .tick input:focus-visible + span { outline:2px solid var(--brand); }
+  .tick.hide { display:none; }
+</style>
+<script>
+  const f = document.getElementById("f"), count = document.getElementById("count");
+  function update() {
+    const ticked = f.querySelectorAll('input[name=player]:checked').length;
+    const typed = [...f.querySelectorAll('input[name=new_player]')].filter(i => i.value.trim()).length;
+    count.textContent = ticked + typed;
+  }
+  f.addEventListener("input", update); update();
+  document.getElementById("q").addEventListener("input", e => {
+    const q = e.target.value.trim().toLowerCase();
+    f.querySelectorAll(".tick").forEach(t => t.classList.toggle("hide", q && !t.dataset.name.includes(q)));
+    if (q) f.querySelectorAll("details").forEach(d => d.open = true);
+  });
+  document.getElementById("more").addEventListener("click", () => {
+    const i = document.createElement("input");
+    Object.assign(i, {type: "text", name: "new_player", placeholder: "First and last name", autocomplete: "off"});
+    i.setAttribute("autocapitalize", "words"); i.style.marginBottom = "8px";
+    document.getElementById("new").appendChild(i); i.focus();
+  });
+  f.addEventListener("submit", () => { const b = document.getElementById("save"); b.disabled = true; b.textContent = "Saving…"; });
+</script>
+{% endblock %}

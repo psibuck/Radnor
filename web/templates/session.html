@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Training {{ s.date | uk_date }}{% endblock %}
+{% block content %}
+{% if saved %}<p class="note ok">Saved.</p>{% endif %}
+<h1>{{ s.date | uk_date }} · {{ s.type }}</h1>
+
+{% if s.sheet_synced_at %}
+<p class="note ok">✓ In the sheet</p>
+{% else %}
+<form method="post" action="/sync" class="note warn">
+  Saved here but not yet in the sheet. It'll retry automatically.
+  <button class="btn secondary" style="margin-top:8px">Try now</button>
+</form>
+{% endif %}
+
+{% if s.cancelled %}
+<p class="card">No training.</p>
+{% else %}
+<div class="card">
+  <strong>{{ names | length }} players</strong>
+  <ol style="margin:8px 0 0;padding-left:22px">{% for n in names %}<li>{{ n }}</li>{% endfor %}</ol>
+</div>
+
+<h2>Sheet line</h2>
+<div class="card">
+  <p id="line" style="margin:0 0 10px;word-break:break-word">{{ names | join(", ") }}</p>
+  <button class="btn secondary" type="button"
+    onclick="navigator.clipboard.writeText(document.getElementById('line').textContent).then(()=>this.textContent='Copied')">Copy</button>
+</div>
+{% endif %}
+
+<p style="margin-top:20px"><a href="/">← All sessions</a></p>
+{% endblock %}

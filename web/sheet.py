@@ -78,6 +78,45 @@ class Sheet:
     def players(self) -> list[PlayerRow]:
         return parse_players(self._book.worksheet(config.PLAYERS_TAB).get_values("A1:C"))
 
+    def find_training(self, iso_date: str, type_: str) -> list[str] | None:
+        """Attendees of an existing row for this date and type, or None.
+
+        Checked before every write, so a retry after a write that actually
+        succeeded (e.g. the connection dropped before we heard back) can't
+        create a duplicate row."""
+        for row in self.training():
+            if row.date == iso_date and row.type == type_:
+                return row.names
+        return None
+
+    def add_player(self, name: str, team: str, iso_join_date: str) -> int:
+        """Add a Player Tracking row: copy the last row (formulas, checkboxes,
+        formats), then overwrite only the input columns."""
+        ws = self._book.worksheet(config.PLAYERS_TAB)
+        last = len(ws.col_values(1))
+        new = last + 1
+        if new > ws.row_count:
+            ws.add_rows(10)
+        self._book.batch_update({"requests": [{"copyPaste": {
+            "source": {"sheetId": ws.id, "startRowIndex": last - 1, "endRowIndex": last,
+                       "startColumnIndex": 0, "endColumnIndex": ws.col_count},
+            "destination": {"sheetId": ws.id, "startRowIndex": new - 1, "endRowIndex": new,
+                            "startColumnIndex": 0, "endColumnIndex": ws.col_count},
+            "pasteType": "PASTE_NORMAL"}}]})
+        # Inputs: name, team, join date, starting balance; sign-on and curry
+        # unticked; PAYG; Last Chased cleared. The treasurer adjusts these.
+        ws.batch_update([
+            {"range": f"A{new}:D{new}", "values": [[name, team, to_uk_date(iso_join_date), 0]]},
+            {"range": f"F{new}", "values": [[False]]},
+            {"range": f"H{new}", "values": [[False]]},
+            {"range": f"J{new}", "values": [["PAYG"]]},
+            {"range": f"AA{new}", "values": [[""]]},
+        ], value_input_option="USER_ENTERED")
+        return new
+
+    def player_names(self) -> set[str]:
+        return {p.name for p in self.players()}
+
     def append_training(self, iso_date: str, type_: str, names: list[str]) -> int:
         """Write one session below the last used row. Returns the row number."""
         ws = self._book.worksheet(config.TRAINING_TAB)

@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS players (
     name      TEXT NOT NULL UNIQUE,
     team      TEXT,               -- 'Mens', 'Ladies', or NULL for guests/trialists
     join_date TEXT,               -- ISO yyyy-mm-dd
-    is_guest  INTEGER NOT NULL DEFAULT 0
+    is_guest  INTEGER NOT NULL DEFAULT 0,
+    added_in_app INTEGER NOT NULL DEFAULT 0,  -- needs a Player Tracking row
+    sheet_synced_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id              INTEGER PRIMARY KEY,
@@ -50,9 +52,56 @@ def get_or_create_player(conn, name: str, team=None, join_date=None, is_guest=Fa
     if row:
         return row["id"]
     cur = conn.execute(
-        "INSERT INTO players (name, team, join_date, is_guest) VALUES (?, ?, ?, ?)",
-        (name, team, join_date, int(is_guest)))
+        "INSERT INTO players (name, team, join_date, is_guest, sheet_synced_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (name, team, join_date, int(is_guest), now()))
     return cur.lastrowid
+
+
+def find_player(conn, name: str):
+    """Case-insensitive lookup, so 'reece smith' doesn't become a second player."""
+    return conn.execute(
+        "SELECT * FROM players WHERE lower(name) = lower(?)", (name.strip(),)).fetchone()
+
+
+def add_new_player(conn, name: str, join_date: str) -> int:
+    """A player added by a coach: saved now, given a Player Tracking row on sync."""
+    cur = conn.execute(
+        "INSERT INTO players (name, team, join_date, is_guest, added_in_app)"
+        " VALUES (?, 'Mens', ?, 0, 1)", (name.strip(), join_date))
+    return cur.lastrowid
+
+
+def get_session(conn, session_id: int):
+    return conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+
+
+def list_sessions(conn):
+    return conn.execute(
+        "SELECT s.*, COUNT(a.player_id) AS count FROM sessions s"
+        " LEFT JOIN session_attendees a ON a.session_id = s.id"
+        " GROUP BY s.id ORDER BY s.date DESC, s.id DESC").fetchall()
+
+
+def unsynced_players(conn):
+    return conn.execute(
+        "SELECT * FROM players WHERE added_in_app = 1 AND sheet_synced_at IS NULL"
+        " ORDER BY id").fetchall()
+
+
+def unsynced_sessions(conn):
+    return conn.execute(
+        "SELECT * FROM sessions WHERE sheet_synced_at IS NULL ORDER BY date, id").fetchall()
+
+
+def mark_synced(conn, table: str, row_id: int):
+    assert table in ("players", "sessions")
+    conn.execute(f"UPDATE {table} SET sheet_synced_at = ? WHERE id = ?", (now(), row_id))
+
+
+def last_session_type(conn, default="Winter") -> str:
+    row = conn.execute("SELECT type FROM sessions ORDER BY date DESC LIMIT 1").fetchone()
+    return row["type"] if row else default
 
 
 def add_session(conn, date: str, type_: str, names: list[str], source: str,
@@ -63,7 +112,8 @@ def add_session(conn, date: str, type_: str, names: list[str], source: str,
         (date, type_, int(cancelled), source, now(), now() if synced else None))
     session_id = cur.lastrowid
     for pos, name in enumerate(names):
-        pid = get_or_create_player(conn, name, is_guest=True)
+        existing = find_player(conn, name) if source == "app" else None
+        pid = existing["id"] if existing else get_or_create_player(conn, name, is_guest=True)
         conn.execute(
             "INSERT INTO session_attendees (session_id, player_id, position) VALUES (?, ?, ?)",
             (session_id, pid, pos))
@@ -76,10 +126,8 @@ def session_names(conn, session_id: int) -> list[str]:
         " WHERE a.session_id = ? ORDER BY a.position", (session_id,))]
 
 
-def players(conn, team=None):
-    sql = "SELECT * FROM players"
-    args = ()
-    if team:
-        sql += " WHERE team = ?"
-        args = (team,)
-    return conn.execute(sql + " ORDER BY is_guest, name", args).fetchall()
+def training_players(conn):
+    """Mens players and guests: the people who turn up to Mens training."""
+    return conn.execute(
+        "SELECT * FROM players WHERE team = 'Mens' OR is_guest = 1"
+        " ORDER BY is_guest, name").fetchall()
