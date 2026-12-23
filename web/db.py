@@ -185,17 +185,34 @@ def neighbours(conn, s) -> tuple:
 TRAINING_WEEKDAY = 1  # Tuesday
 
 
-def default_session_date(conn, today: date | None = None) -> str:
-    """The first Tuesday after the latest recorded (or skipped) session.
-    May be in the future if everything is up to date; the form says so."""
+def timeline(conn, today: date | None = None, season_start: str | None = None) -> list[dict]:
+    """Newest first: every live session, plus a 'missing' entry for each
+    Tuesday from the start of the season to today that has no session
+    (a skipped session counts: someone has accounted for that Tuesday).
+
+    Each entry is {"date": iso, "session": row or None}."""
     today = today or date.today()
-    row = conn.execute("SELECT max(date) FROM sessions WHERE deleted_at IS NULL").fetchone()
-    if row[0]:
-        d = date.fromisoformat(row[0]) + timedelta(days=1)
-    else:  # nothing yet: this week's Tuesday, or last week's if it's not been
-        d = today - timedelta(days=6)
-    d += timedelta(days=(TRAINING_WEEKDAY - d.weekday()) % 7)
-    return d.isoformat()
+    sessions = list_sessions(conn)
+    entries = [{"date": s["date"], "session": s} for s in sessions]
+    start = season_start or (min(s["date"] for s in sessions) if sessions else None)
+    if start:
+        covered = {s["date"] for s in sessions}
+        d = date.fromisoformat(start)
+        d += timedelta(days=(TRAINING_WEEKDAY - d.weekday()) % 7)
+        while d <= today:
+            if d.isoformat() not in covered:
+                entries.append({"date": d.isoformat(), "session": None})
+            d += timedelta(days=7)
+    return sorted(entries, key=lambda e: (e["date"], e["session"] is not None,
+                                          e["session"]["id"] if e["session"] else 0),
+                  reverse=True)
+
+
+def type_for_date(conn, iso: str, default="Winter") -> str:
+    """Winter or Summer: whatever the nearest earlier session was."""
+    row = conn.execute("SELECT type FROM sessions WHERE deleted_at IS NULL AND date <= ?"
+                       " ORDER BY date DESC LIMIT 1", (iso,)).fetchone()
+    return row["type"] if row else last_session_type(conn, default)
 
 
 def delete_session(conn, session_id: int):

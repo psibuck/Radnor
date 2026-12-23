@@ -14,5 +14,8 @@ KEY_PATH = Path(os.environ.get(
 DB_PATH = Path(os.environ.get(
     "RADNOR_DB_PATH", Path(__file__).resolve().parent.parent / "data" / "radnor.db"))
 
+# First day of the season for the Tuesday checklist. Default: the earliest session.
+SEASON_START = os.environ.get("RADNOR_SEASON_START") or None
+
 TRAINING_TAB = "Training"
 PLAYERS_TAB = "Player Tracking"

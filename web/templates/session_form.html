@@ -131,7 +131,7 @@
   });
   $("date").addEventListener("input", showDay);
   $("type").addEventListener("input", showDay);
-  if ($("date").value > today || !$("date").value) $("change-day").click();
+  if ({{ 'true' if pick_day else 'false' }} || $("date").value > today || !$("date").value) $("change-day").click();
 
   // --- skipped or not --------------------------------------------------------
   function update() {

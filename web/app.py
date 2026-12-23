@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -112,8 +112,8 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
     def home(request: Request):
         conn = connect()
         try:
-            return render(request, "sessions.html", sessions=db.list_sessions(conn),
-                          pending=pending_count(conn))
+            return render(request, "sessions.html", pending=pending_count(conn),
+                          timeline=db.timeline(conn, season_start=config.SEASON_START))
         finally:
             conn.close()
 
@@ -124,14 +124,14 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
 
     def session_form(request, conn, status=200, editing=None, **ctx):
         """The tick-names form, for a new session or for editing one."""
-        ctx.setdefault("date", db.default_session_date(conn))
-        ctx.setdefault("type", db.last_session_type(conn))
+        ctx.setdefault("date", date.today().isoformat())
+        ctx.setdefault("type", db.type_for_date(conn, ctx["date"]))
+        ctx.setdefault("pick_day", False)
         ctx.setdefault("selected", set())
         ctx.setdefault("new_players", [])
         ctx.setdefault("skipped", False)
         ctx.setdefault("skip_reason", "")
         ctx["back_url"] = f"/sessions/{editing['id']}" if editing else "/"
-        ctx["usual_date"] = db.default_session_date(conn) if not editing else None
         players = list(db.training_players(conn))
         if editing:  # keep anyone already in the session listed, whoever they are
             shown = {p["id"] for p in players}
@@ -167,10 +167,16 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
                     skipped=bool(skipped), skip_reason=" ".join(skip_reason.split()))
 
     @app.get("/sessions/new", response_class=HTMLResponse)
-    def new_session(request: Request):
+    def new_session(request: Request, date_: str = Query("", alias="date")):
+        """From a 'Session missing' row the day is given; otherwise it's a
+        special session, so open the day picker straight away."""
         conn = connect()
         try:
-            return session_form(request, conn)
+            try:
+                given = date.fromisoformat(date_).isoformat()
+            except ValueError:
+                return session_form(request, conn, pick_day=True)
+            return session_form(request, conn, date=given)
         finally:
             conn.close()
 

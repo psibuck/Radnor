@@ -200,7 +200,7 @@ def test_passcode_required(tmp_path, sheet):
     assert client.post("/login", data={"code": "nope"}).status_code == 401
     assert client.post("/sessions", data={}, follow_redirects=False).status_code == 303
     client.post("/login", data={"code": "secret"})
-    assert "Record training" in client.get("/").text
+    assert "Special session" in client.get("/").text
 
 
 YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
@@ -337,25 +337,61 @@ def test_skipped_session_can_become_a_real_one(setup, sheet):
     assert sheet.rows == [[TODAY, "Winter", ["Archie Buck"], False, ""]]
 
 
-def test_default_date_is_first_tuesday_after_last_session(setup):
+def test_timeline_marks_past_tuesdays_without_a_session(setup):
     _, conn = setup
-    tuesday = date(2026, 12, 15)
-    assert db.default_session_date(conn, today=date(2026, 12, 23)) == "2026-12-22"  # none yet
     with conn:
-        db.add_session(conn, tuesday.isoformat(), "Winter", ["Archie Buck"], "app")
-    assert db.default_session_date(conn) == "2026-12-22"
-    with conn:
-        db.add_session(conn, "2026-12-22", "Winter", [], "app", cancelled=True, reason="Christmas")
-    assert db.default_session_date(conn) == "2026-12-29"   # skipped counts as done
+        db.add_session(conn, "2026-12-01", "Winter", ["Archie Buck"], "app")      # Tue
+        db.add_session(conn, "2026-12-10", "Winter", ["Archie Buck"], "app")      # Thu, special
+        db.add_session(conn, "2026-12-15", "Winter", [], "app", cancelled=True, reason="Snow")
+        gone = db.add_session(conn, "2026-12-22", "Winter", ["Archie Buck"], "app")
+        db.delete_session(conn, gone)
+    entries = db.timeline(conn, today=date(2026, 12, 23))
+    assert [(e["date"], e["session"] is not None) for e in entries] == [
+        ("2026-12-22", False),    # deleted, so missing again
+        ("2026-12-15", True),     # skipped counts as accounted for
+        ("2026-12-10", True),     # special session shown in date order
+        ("2026-12-08", False),
+        ("2026-12-01", True),
+    ]
 
 
-def test_form_shows_default_day_and_back_link(setup):
-    client, conn = setup
+def test_timeline_stops_at_today(setup):
+    _, conn = setup
+    with conn:
+        db.add_session(conn, "2026-12-01", "Winter", ["Archie Buck"], "app")
+    dates = [e["date"] for e in db.timeline(conn, today=date(2026, 12, 15))]
+    assert dates == ["2026-12-15", "2026-12-08", "2026-12-01"]    # today's Tuesday included
+    dates = [e["date"] for e in db.timeline(conn, today=date(2026, 12, 14))]
+    assert dates == ["2026-12-08", "2026-12-01"]
+
+
+def test_timeline_season_start_override(setup):
+    _, conn = setup
     with conn:
         db.add_session(conn, "2026-12-15", "Winter", ["Archie Buck"], "app")
-    page = client.get("/sessions/new").text
-    assert "Tuesday 22 December" in page and 'value="2026-12-22"' in page
+    dates = [e["date"] for e in db.timeline(conn, today=date(2026, 12, 15), season_start="2026-12-03")]
+    assert dates == ["2026-12-15", "2026-12-08"]
+
+
+def test_missing_row_opens_form_on_that_day(setup):
+    client, conn = setup
+    with conn:
+        db.add_session(conn, YESTERDAY, "Summer", ["Archie Buck"], "app")
+    last_tuesday = date.today() - timedelta(days=(date.today().weekday() - 1) % 7)
+    home = client.get("/").text
+    if last_tuesday.isoformat() != YESTERDAY:
+        assert f'href="/sessions/new?date={last_tuesday.isoformat()}"' in home
+    page = client.get(f"/sessions/new?date={last_tuesday.isoformat()}").text
+    assert f'value="{last_tuesday.isoformat()}"' in page and "|| $(" in page
+    assert "false ||" in page                      # day picker starts closed
     assert 'href="/" id="back"' in page
+
+
+def test_special_session_opens_day_picker(setup):
+    client, _ = setup
+    page = client.get("/sessions/new").text
+    assert f'value="{TODAY}"' in page and "true ||" in page
+    assert "+ Special session" in client.get("/").text
 
 
 def test_older_and_newer_links(setup):
