@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+{% if pending %}
+<form method="post" action="/sync" class="note warn">
+  {{ pending }} item{{ "s" if pending != 1 }} saved here but not yet in the sheet.
+  <button class="btn secondary" style="margin-top:8px">Send to sheet now</button>
+</form>
+{% endif %}
+
+<div style="display:flex;justify-content:space-between;align-items:baseline">
+  <h2 style="margin:4px 0 8px">Sessions</h2>
+  <a href="/sessions/new" class="muted" style="font-size:.9rem">+ Special session</a>
+</div>
+
+<div class="card" style="padding:0">
+  {% for e in timeline %}
+  {% set s = e.session %}
+  {% if s %}
+  <a href="/sessions/{{ s.id }}" class="row">
+    <span>{{ s.date | uk_date }} <span class="muted">· {{ s.type }}</span></span>
+    <span>
+      {% if s.cancelled %}<span class="muted">No training{% if s.skip_reason %} · {{ s.skip_reason }}{% endif %}</span>
+      {% else %}{{ s.count }}{% endif %}
+      {% if not s.in_sheet %} <span title="Not yet in the sheet">⏳</span>{% endif %}
+    </span>
+  </a>
+  {% else %}
+  <a href="/sessions/new?date={{ e.date }}" class="row missing">
+    <span>{{ e.date | uk_date }}</span>
+    <span>Session missing <strong>›</strong></span>
+  </a>
+  {% endif %}
+  {% else %}
+  <p style="padding:14px" class="muted">No sessions yet. <a href="/sessions/new">Record the first one</a>.</p>
+  {% endfor %}
+</div>
+
+<style>
+  .row { display:flex; justify-content:space-between; gap:10px; padding:12px 14px; color:inherit;
+         text-decoration:none; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row.missing { background:var(--warn); color:var(--warn-ink); font-weight:600; }
+</style>
+{% endblock %}

@@ -9,3 +9,4 @@ main.spec
 firebase/config.json
 firebase/firebase_key.json
 app.db
+data/radnor.db*
