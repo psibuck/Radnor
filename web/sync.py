@@ -20,6 +20,7 @@ class SyncError(Exception):
 def _push_session(conn, sheet, s):
     names = db.session_names(conn, s["id"])
     version = s["version"]
+    content = (names, bool(s["cancelled"]), s["skip_reason"] or "")
 
     if s["deleted_at"]:
         if s["sheet_date"]:
@@ -35,10 +36,10 @@ def _push_session(conn, sheet, s):
     moved = own is not None and (s["sheet_date"], s["sheet_type"]) != (s["date"], s["type"])
 
     if own and not moved:
-        if own.names != names:
-            sheet.update_training(own.row, s["date"], s["type"], names)
+        if not own.holds(*content):
+            sheet.update_training(own.row, s["date"], s["type"], *content)
     elif target is not None:
-        if target.names != names:
+        if not target.holds(*content):
             raise SyncError(
                 f"The sheet already has a different {s['type']} session on "
                 f"{to_uk_date(s['date'])}. Check the Training tab by hand.")
@@ -46,9 +47,9 @@ def _push_session(conn, sheet, s):
         if moved:
             sheet.delete_training(own.row)   # drop the row at the old date
     elif own:  # date or type changed: rewrite the session's own row in place
-        sheet.update_training(own.row, s["date"], s["type"], names)
+        sheet.update_training(own.row, s["date"], s["type"], *content)
     else:
-        sheet.append_training(s["date"], s["type"], names)
+        sheet.append_training(s["date"], s["type"], *content)
     with conn:
         db.mark_session_synced(conn, s["id"], version, s["date"], s["type"])
 

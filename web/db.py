@@ -1,7 +1,7 @@
 """SQLite storage. Every session is also written to the sheet; `sheet_synced_at`
 stays NULL until that write succeeds, so unsynced sessions can be retried."""
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 SCHEMA = """
@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     id              INTEGER PRIMARY KEY,
     date            TEXT NOT NULL,          -- ISO yyyy-mm-dd
     type            TEXT NOT NULL,          -- 'Winter' / 'Summer'
-    cancelled       INTEGER NOT NULL DEFAULT 0,
+    cancelled       INTEGER NOT NULL DEFAULT 0,  -- training didn't happen
+    skip_reason     TEXT,
     source          TEXT NOT NULL,          -- 'sheet-import' or 'app'
     created_at      TEXT NOT NULL,
     updated_at      TEXT,
@@ -46,7 +47,7 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -149,23 +150,52 @@ def _set_attendees(conn, session_id: int, names: list[str], source: str):
 
 
 def add_session(conn, date: str, type_: str, names: list[str], source: str,
-                cancelled=False, synced=False) -> int:
+                cancelled=False, synced=False, reason=None) -> int:
     cur = conn.execute(
-        "INSERT INTO sessions (date, type, cancelled, source, created_at,"
+        "INSERT INTO sessions (date, type, cancelled, skip_reason, source, created_at,"
         " synced_version, sheet_date, sheet_type, sheet_synced_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (date, type_, int(cancelled), source, now(),
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (date, type_, int(cancelled), reason or None, source, now(),
          *((1, date, type_, now()) if synced else (None, None, None, None))))
-    _set_attendees(conn, cur.lastrowid, names, source)
+    _set_attendees(conn, cur.lastrowid, [] if cancelled else names, source)
     return cur.lastrowid
 
 
-def update_session(conn, session_id: int, date: str, type_: str, names: list[str]):
+def update_session(conn, session_id: int, date: str, type_: str, names: list[str],
+                   cancelled=False, reason=None):
     conn.execute(
-        "UPDATE sessions SET date = ?, type = ?, cancelled = 0, version = version + 1,"
-        " updated_at = ?"
-        " WHERE id = ? AND deleted_at IS NULL", (date, type_, now(), session_id))
-    _set_attendees(conn, session_id, names, "app")
+        "UPDATE sessions SET date = ?, type = ?, cancelled = ?, skip_reason = ?,"
+        " version = version + 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+        (date, type_, int(cancelled), reason or None, now(), session_id))
+    _set_attendees(conn, session_id, [] if cancelled else names, "app")
+
+
+def neighbours(conn, s) -> tuple:
+    """(older, newer) live sessions either side of `s`, by date."""
+    key = (s["date"], s["id"])
+    older = conn.execute(
+        "SELECT id FROM sessions WHERE deleted_at IS NULL AND (date, id) < (?, ?)"
+        " ORDER BY date DESC, id DESC LIMIT 1", key).fetchone()
+    newer = conn.execute(
+        "SELECT id FROM sessions WHERE deleted_at IS NULL AND (date, id) > (?, ?)"
+        " ORDER BY date, id LIMIT 1", key).fetchone()
+    return (older and older["id"], newer and newer["id"])
+
+
+TRAINING_WEEKDAY = 1  # Tuesday
+
+
+def default_session_date(conn, today: date | None = None) -> str:
+    """The first Tuesday after the latest recorded (or skipped) session.
+    May be in the future if everything is up to date; the form says so."""
+    today = today or date.today()
+    row = conn.execute("SELECT max(date) FROM sessions WHERE deleted_at IS NULL").fetchone()
+    if row[0]:
+        d = date.fromisoformat(row[0]) + timedelta(days=1)
+    else:  # nothing yet: this week's Tuesday, or last week's if it's not been
+        d = today - timedelta(days=6)
+    d += timedelta(days=(TRAINING_WEEKDAY - d.weekday()) % 7)
+    return d.isoformat()
 
 
 def delete_session(conn, session_id: int):

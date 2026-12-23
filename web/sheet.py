@@ -1,6 +1,8 @@
 """Reading from and writing to the Google Sheet, in the sheet's existing format.
 
-Training tab: Date | Type | Count (formula) | "Name, Name, ..."
+Training tab: Date | Type | Count (formula) | "Name, Name, ..." | Notes
+A skipped session is written as the sheet already did it: Count = NO TRAINING,
+no names, with the reason in Notes.
 """
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -34,6 +36,12 @@ class TrainingRow:
     names: list[str]
     cancelled: bool
     row: int = 0       # sheet row number (1 = header)
+    reason: str = ""   # Notes column
+
+    def holds(self, names, cancelled, reason) -> bool:
+        """Does this row already say exactly this?"""
+        return (self.names == list(names) and self.cancelled == bool(cancelled)
+                and self.reason == (reason or ""))
 
 
 @dataclass
@@ -47,12 +55,13 @@ def parse_training(values: list[list[str]]) -> list[TrainingRow]:
     """Parse Training tab values (header row included)."""
     rows = []
     for number, r in enumerate(values[1:], start=2):
-        r = (r + ["", "", "", ""])[:4]
+        r = (r + [""] * 5)[:5]
         if not r[0].strip():
             continue
         cancelled = r[2].strip().upper() == NO_TRAINING
         rows.append(TrainingRow(parse_uk_date(r[0]), r[1].strip(),
-                                [] if cancelled else split_names(r[3]), cancelled, number))
+                                [] if cancelled else split_names(r[3]), cancelled, number,
+                                r[4].strip()))
     return rows
 
 
@@ -90,11 +99,19 @@ class Sheet:
                 return row
         return None
 
-    def update_training(self, row: int, iso_date: str, type_: str, names: list[str]):
-        self._book.worksheet(config.TRAINING_TAB).update(
-            range_name=f"A{row}:D{row}",
-            values=[[to_uk_date(iso_date), type_, count_formula(row), ", ".join(names)]],
-            value_input_option="USER_ENTERED")
+    def _write(self, ws, row, iso_date, type_, names, cancelled, reason):
+        count = NO_TRAINING if cancelled else count_formula(row)
+        ws.update(range_name=f"A{row}:E{row}",
+                  values=[[to_uk_date(iso_date), type_, count,
+                           "" if cancelled else ", ".join(names), reason or ""]],
+                  value_input_option="USER_ENTERED")
+        if reason and not ws.acell("E1").value:
+            ws.update_acell("E1", "Notes")
+
+    def update_training(self, row: int, iso_date: str, type_: str, names: list[str],
+                        cancelled=False, reason=""):
+        self._write(self._book.worksheet(config.TRAINING_TAB), row, iso_date, type_,
+                    names, cancelled, reason)
 
     def delete_training(self, row: int):
         self._book.worksheet(config.TRAINING_TAB).delete_rows(row)
@@ -127,11 +144,10 @@ class Sheet:
     def player_names(self) -> set[str]:
         return {p.name for p in self.players()}
 
-    def append_training(self, iso_date: str, type_: str, names: list[str]) -> int:
+    def append_training(self, iso_date: str, type_: str, names: list[str],
+                        cancelled=False, reason="") -> int:
         """Write one session below the last used row. Returns the row number."""
         ws = self._book.worksheet(config.TRAINING_TAB)
         row = len(ws.col_values(1)) + 1
-        ws.update(range_name=f"A{row}:D{row}",
-                  values=[[to_uk_date(iso_date), type_, count_formula(row), ", ".join(names)]],
-                  value_input_option="USER_ENTERED")
+        self._write(ws, row, iso_date, type_, names, cancelled, reason)
         return row

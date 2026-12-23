@@ -22,7 +22,7 @@ def import_all(conn, players: list[PlayerRow], training: list[TrainingRow]) -> d
             db.get_or_create_player(conn, p.name, p.team, p.join_date)
         for t in training:
             db.add_session(conn, t.date, t.type, t.names, "sheet-import",
-                           cancelled=t.cancelled, synced=True)
+                           cancelled=t.cancelled, synced=True, reason=t.reason)
     guests = [r["name"] for r in conn.execute(
         "SELECT name FROM players WHERE is_guest = 1 ORDER BY name")]
     return {"players": len(players), "sessions": len(training), "guests": guests}

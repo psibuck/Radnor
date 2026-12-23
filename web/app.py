@@ -22,6 +22,14 @@ from web.sync import try_sync
 log = logging.getLogger(__name__)
 TEMPLATES = Jinja2Templates(directory=Path(__file__).parent / "templates")
 TEMPLATES.env.filters["uk_date"] = lambda iso: date.fromisoformat(iso).strftime("%a %d/%m/%Y")
+
+
+def _long_date(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d:%A} {d.day} {d:%B}" + ("" if d.year == date.today().year else f" {d.year}")
+
+
+TEMPLATES.env.filters["long_date"] = _long_date
 COOKIE = "radnor_auth"
 SESSION_TYPES = ("Winter", "Summer")
 RETRY_SECONDS = 300
@@ -116,10 +124,14 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
 
     def session_form(request, conn, status=200, editing=None, **ctx):
         """The tick-names form, for a new session or for editing one."""
-        ctx.setdefault("date", date.today().isoformat())
+        ctx.setdefault("date", db.default_session_date(conn))
         ctx.setdefault("type", db.last_session_type(conn))
         ctx.setdefault("selected", set())
         ctx.setdefault("new_players", [])
+        ctx.setdefault("skipped", False)
+        ctx.setdefault("skip_reason", "")
+        ctx["back_url"] = f"/sessions/{editing['id']}" if editing else "/"
+        ctx["usual_date"] = db.default_session_date(conn) if not editing else None
         players = list(db.training_players(conn))
         if editing:  # keep anyone already in the session listed, whoever they are
             shown = {p["id"] for p in players}
@@ -149,9 +161,10 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
                 names.append(name)
         return names
 
-    def form_values(session_date, session_type, player, new_player):
+    def form_values(session_date, session_type, player, new_player, skipped, skip_reason):
         return dict(date=session_date, type=session_type, selected=set(player),
-                    new_players=[" ".join(n.split()) for n in new_player if n.strip()])
+                    new_players=[" ".join(n.split()) for n in new_player if n.strip()],
+                    skipped=bool(skipped), skip_reason=" ".join(skip_reason.split()))
 
     @app.get("/sessions/new", response_class=HTMLResponse)
     def new_session(request: Request):
@@ -164,16 +177,23 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
     @app.post("/sessions")
     def create_session(request: Request,
                        session_date: str = Form(""), session_type: str = Form(""),
-                       player: list[int] = Form([]), new_player: list[str] = Form([])):
-        values = form_values(session_date, session_type, player, new_player)
+                       player: list[int] = Form([]), new_player: list[str] = Form([]),
+                       skipped: str = Form(""), skip_reason: str = Form("")):
+        values = form_values(session_date, session_type, player, new_player, skipped,
+                             skip_reason)
         conn = connect()
         try:
-            errors = validate(conn, session_date, session_type, player, values["new_players"])
+            errors = validate(conn, session_date, session_type, player, values["new_players"],
+                              skipped=values["skipped"], reason=values["skip_reason"])
             if errors:
                 return session_form(request, conn, 400, errors=errors, **values)
             with conn:  # one transaction: all of it is saved, or none of it
-                names = resolve_names(conn, player, values["new_players"], session_date)
-                session_id = db.add_session(conn, session_date, session_type, names, "app")
+                if values["skipped"]:
+                    session_id = db.add_session(conn, session_date, session_type, [], "app",
+                                                cancelled=True, reason=values["skip_reason"])
+                else:
+                    names = resolve_names(conn, player, values["new_players"], session_date)
+                    session_id = db.add_session(conn, session_date, session_type, names, "app")
         finally:
             conn.close()
         sync()
@@ -186,8 +206,9 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
             s = db.get_session(conn, session_id)
             if not s:
                 return render(request, "not_found.html", 404)
+            older, newer = db.neighbours(conn, s) if not s["deleted_at"] else (None, None)
             return render(request, "session.html", s=s, names=db.session_names(conn, session_id),
-                          saved=saved)
+                          saved=saved, older=older, newer=newer)
         finally:
             conn.close()
 
@@ -203,28 +224,36 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
             if not s:
                 return render(request, "not_found.html", 404)
             return session_form(request, conn, editing=s, date=s["date"], type=s["type"],
-                                selected=db.session_player_ids(conn, session_id))
+                                selected=db.session_player_ids(conn, session_id),
+                                skipped=bool(s["cancelled"]), skip_reason=s["skip_reason"] or "")
         finally:
             conn.close()
 
     @app.post("/sessions/{session_id}/edit")
     def save_edit(request: Request, session_id: int,
                   session_date: str = Form(""), session_type: str = Form(""),
-                  player: list[int] = Form([]), new_player: list[str] = Form([])):
-        values = form_values(session_date, session_type, player, new_player)
+                  player: list[int] = Form([]), new_player: list[str] = Form([]),
+                  skipped: str = Form(""), skip_reason: str = Form("")):
+        values = form_values(session_date, session_type, player, new_player, skipped,
+                             skip_reason)
         conn = connect()
         try:
             s = live_session(conn, session_id)
             if not s:
                 return render(request, "not_found.html", 404)
             errors = validate(conn, session_date, session_type, player, values["new_players"],
-                              ignore_session=session_id)
+                              ignore_session=session_id, skipped=values["skipped"],
+                              reason=values["skip_reason"])
             if errors:
                 return session_form(request, conn, 400, editing=s, errors=errors, **values)
             with conn:
-                names = resolve_names(conn, player, values["new_players"], session_date,
-                                      keep_order=db.session_names(conn, session_id))
-                db.update_session(conn, session_id, session_date, session_type, names)
+                if values["skipped"]:
+                    db.update_session(conn, session_id, session_date, session_type, [],
+                                      cancelled=True, reason=values["skip_reason"])
+                else:
+                    names = resolve_names(conn, player, values["new_players"], session_date,
+                                          keep_order=db.session_names(conn, session_id))
+                    db.update_session(conn, session_id, session_date, session_type, names)
         finally:
             conn.close()
         sync()
@@ -245,7 +274,7 @@ def create_app(db_path=config.DB_PATH, sheet_factory=None, passcode=None,
 
 
 def validate(conn, session_date, session_type, player_ids, new_names,
-             ignore_session=None) -> list[str]:
+             ignore_session=None, skipped=False, reason="") -> list[str]:
     errors = []
     try:
         d = date.fromisoformat(session_date)
@@ -256,7 +285,13 @@ def validate(conn, session_date, session_type, player_ids, new_names,
         d = None
     if session_type not in SESSION_TYPES:
         errors.append("Pick Winter or Summer.")
-    if not player_ids and not new_names:
+    if skipped:
+        if not reason:
+            errors.append("Say why training didn't happen.")
+        elif len(reason) > 200:
+            errors.append("Keep the reason short (200 characters at most).")
+        player_ids, new_names = [], []      # ignored for a skipped session
+    elif not player_ids and not new_names:
         errors.append("Nobody's ticked. Tap the players who trained.")
     for n in new_names:
         if "," in n:

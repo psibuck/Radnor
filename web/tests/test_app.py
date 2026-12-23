@@ -14,7 +14,7 @@ class FakeSheet:
     deletes behave like the Training tab. Set `fail = True` for an outage."""
 
     def __init__(self):
-        self.rows = []          # [date, type, names]; sheet row = index + 2
+        self.rows = []          # [date, type, names, cancelled, reason]; row = index + 2
         self.players = {"Archie Buck", "Reece Smith"}
         self.fail = False
         self.writes = 0
@@ -23,8 +23,8 @@ class FakeSheet:
     def training(self):
         return {(r[0], r[1]): r[2] for r in self.rows}
 
-    def put(self, iso_date, type_, names):
-        self.rows.append([iso_date, type_, list(names)])
+    def put(self, iso_date, type_, names, cancelled=False, reason=""):
+        self.rows.append([iso_date, type_, list(names), cancelled, reason])
 
     def _check(self):
         if self.fail:
@@ -42,18 +42,18 @@ class FakeSheet:
         self._check()
         for i, r in enumerate(self.rows):
             if (r[0], r[1]) == (iso_date, type_):
-                return TrainingRow(r[0], r[1], list(r[2]), False, i + 2)
+                return TrainingRow(r[0], r[1], list(r[2]), r[3], i + 2, r[4])
         return None
 
-    def append_training(self, iso_date, type_, names):
+    def append_training(self, iso_date, type_, names, cancelled=False, reason=""):
         self._check()
         self.writes += 1
-        self.put(iso_date, type_, names)
+        self.put(iso_date, type_, names, cancelled, reason)
 
-    def update_training(self, row, iso_date, type_, names):
+    def update_training(self, row, iso_date, type_, names, cancelled=False, reason=""):
         self._check()
         self.writes += 1
-        self.rows[row - 2] = [iso_date, type_, list(names)]
+        self.rows[row - 2] = [iso_date, type_, list(names), cancelled, reason]
 
     def delete_training(self, row):
         self._check()
@@ -308,3 +308,64 @@ def test_one_bad_session_does_not_block_others(setup, sheet):
     save(client, player=ids(conn, "Reece Smith"))
     assert sheet.training[(TODAY, "Winter")] == ["Reece Smith"]
     assert "different Winter session" in client.get("/").text
+
+
+def test_skipped_session_written_as_no_training_with_reason(setup, sheet):
+    client, conn = setup
+    r = save(client, skipped="1", skip_reason="  Pitch   frozen ", player=ids(conn, "Archie Buck"))
+    assert r.status_code == 303
+    assert sheet.rows == [[TODAY, "Winter", [], True, "Pitch frozen"]]
+    page = client.get(r.headers["location"]).text
+    assert "No training" in page and "Pitch frozen" in page
+    assert "No training · Pitch frozen" in client.get("/").text
+
+
+def test_skip_needs_a_reason(setup, sheet):
+    client, conn = setup
+    r = save(client, skipped="1", skip_reason=" ")
+    assert r.status_code == 400 and "Say why" in r.text and sheet.writes == 0
+
+
+def test_skipped_session_can_become_a_real_one(setup, sheet):
+    client, conn = setup
+    save(client, skipped="1", skip_reason="Weather")
+    sid = session_id(conn)
+    page = client.get(f"/sessions/{sid}/edit").text
+    assert 'id="skipped" checked' in page and 'value="Weather"' in page
+    client.post(f"/sessions/{sid}/edit", data={
+        "session_date": TODAY, "session_type": "Winter", "player": ids(conn, "Archie Buck")})
+    assert sheet.rows == [[TODAY, "Winter", ["Archie Buck"], False, ""]]
+
+
+def test_default_date_is_first_tuesday_after_last_session(setup):
+    _, conn = setup
+    tuesday = date(2026, 12, 15)
+    assert db.default_session_date(conn, today=date(2026, 12, 23)) == "2026-12-22"  # none yet
+    with conn:
+        db.add_session(conn, tuesday.isoformat(), "Winter", ["Archie Buck"], "app")
+    assert db.default_session_date(conn) == "2026-12-22"
+    with conn:
+        db.add_session(conn, "2026-12-22", "Winter", [], "app", cancelled=True, reason="Christmas")
+    assert db.default_session_date(conn) == "2026-12-29"   # skipped counts as done
+
+
+def test_form_shows_default_day_and_back_link(setup):
+    client, conn = setup
+    with conn:
+        db.add_session(conn, "2026-12-15", "Winter", ["Archie Buck"], "app")
+    page = client.get("/sessions/new").text
+    assert "Tuesday 22 December" in page and 'value="2026-12-22"' in page
+    assert 'href="/" id="back"' in page
+
+
+def test_older_and_newer_links(setup):
+    client, conn = setup
+    with conn:
+        a = db.add_session(conn, "2026-12-01", "Winter", ["Archie Buck"], "app")
+        b = db.add_session(conn, "2026-12-08", "Winter", ["Archie Buck"], "app")
+        c = db.add_session(conn, "2026-12-15", "Winter", ["Archie Buck"], "app")
+        db.delete_session(conn, b)
+    page = client.get(f"/sessions/{a}").text
+    assert f'href="/sessions/{c}" id="newer"' in page and 'id="older"' not in page
+    page = client.get(f"/sessions/{c}").text
+    assert f'href="/sessions/{a}" id="older"' in page and 'id="newer"' not in page

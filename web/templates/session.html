@@ -1,8 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Training {{ s.date | uk_date }}{% endblock %}
 {% block content %}
+{% if not s.deleted_at %}
+<nav class="pager">
+  {% if older %}<a href="/sessions/{{ older }}" id="older">‹ Older</a>{% else %}<span></span>{% endif %}
+  <a href="/" class="muted">All sessions</a>
+  {% if newer %}<a href="/sessions/{{ newer }}" id="newer">Newer ›</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
+
 {% if saved %}<p class="note ok">Saved.</p>{% endif %}
-<h1>{{ s.date | uk_date }} · {{ s.type }}</h1>
+<h1>{{ s.date | long_date }} <span class="muted" style="font-weight:400">· {{ s.type }}</span></h1>
 
 {% if s.deleted_at %}
 <p class="note warn">This session was deleted{% if s.in_sheet %} and removed from the sheet{% endif %}.
@@ -17,7 +25,10 @@
 {% endif %}
 
 {% if s.cancelled %}
-<p class="card">No training.</p>
+<div class="card">
+  <strong>No training</strong>
+  {% if s.skip_reason %}<p style="margin:6px 0 0">{{ s.skip_reason }}</p>{% endif %}
+</div>
 {% else %}
 <div class="card">
   <strong>{{ names | length }} players</strong>
@@ -40,7 +51,27 @@
     <button class="btn secondary block" style="color:var(--bad-ink)">Delete</button>
   </form>
 </div>
+{% else %}
+<p style="margin-top:20px"><a href="/">← All sessions</a></p>
 {% endif %}
 
-<p style="margin-top:20px"><a href="/">← All sessions</a></p>
+<style>
+  .pager { display:flex; justify-content:space-between; align-items:center; margin:-4px 0 8px; }
+  .pager a { padding:8px 0; text-decoration:none; font-weight:600; color:var(--brand); }
+  .pager a.muted { font-weight:400; color:var(--muted); }
+</style>
+<script>
+  // Swipe left for newer, right for older (like turning pages).
+  let x0 = null, y0 = null;
+  document.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; },
+                            {passive: true});
+  document.addEventListener("touchend", e => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx) * 0.6) return;   // mostly sideways only
+    const link = document.getElementById(dx < 0 ? "newer" : "older");
+    if (link) location.href = link.href;
+  });
+</script>
 {% endblock %}

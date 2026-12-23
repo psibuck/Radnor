@@ -7,7 +7,7 @@ from web.sheet import count_formula, parse_players, parse_training, to_uk_date
 TRAINING = [
     ["Date", "Type", "Count", "Attendees"],
     ["01/12/2026", "Winter", "2", "Archie Buck, Reece Smith"],
-    ["24/11/2026", "Winter", "NO TRAINING", ""],
+    ["24/11/2026", "Winter", "NO TRAINING", "", "Pitch frozen"],
     ["14/07/2026", "Summer", "2", "Archie Buck,  Harry "],
     ["", "", "", ""],
 ]
@@ -26,7 +26,8 @@ def conn(tmp_path):
 def test_parse_training():
     rows = parse_training(TRAINING)
     assert [r.date for r in rows] == ["2026-12-01", "2026-11-24", "2026-07-14"]
-    assert rows[1].cancelled and rows[1].names == []
+    assert rows[1].cancelled and rows[1].names == [] and rows[1].reason == "Pitch frozen"
+    assert [r.row for r in rows] == [2, 3, 4]
     assert rows[2].names == ["Archie Buck", "Harry"]
 
 
